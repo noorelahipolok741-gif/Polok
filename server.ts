@@ -68,6 +68,23 @@ const hadithExtractionSchema = {
   },
 };
 
+const smartSearchMatchSchema = {
+  type: Type.OBJECT,
+  description: 'Matched hadith numbers and explanation for test paper query.',
+  properties: {
+    matched_hadith_numbers: {
+      type: Type.ARRAY,
+      items: { type: Type.INTEGER },
+      description: 'List of hadith numbers (integers) that best match the test paper query.',
+    },
+    reasoning: {
+      type: Type.STRING,
+      description: 'Brief explanation in Bengali of why these hadiths matched.',
+    },
+  },
+  required: ['matched_hadith_numbers', 'reasoning'],
+};
+
 function buildExtractionPrompt(previousChapter?: string, chunkStart?: number, chunkEnd?: number): string {
   const chapterContext = previousChapter
     ? `If the first hadiths on the opening page appear before a new chapter heading, use this ongoing chapter title: "${previousChapter}". Whenever a new Bengali chapter heading appears (e.g., "তৃতীয় অধ্যায়: ..." or "... অধ্যায়"), switch chapter_name to that new heading for subsequent hadiths.`
@@ -202,6 +219,60 @@ async function startServer() {
       return res.status(500).json({
         error: `পিডিএফ প্রসেস করতে সমস্যা হয়েছে: ${message}`,
       });
+    }
+  });
+
+  // AI Semantic Test Paper Matcher
+  app.post('/api/smart-match-hadith', async (req, res) => {
+    try {
+      const { queryText, hadithsSummary } = req.body ?? {};
+      if (!queryText || typeof queryText !== 'string' || !queryText.trim()) {
+        return res.status(400).json({ error: 'অনুসন্ধানের জন্য কোনো টেক্সট পাওয়া যায়নি।' });
+      }
+
+      const ai = createGeminiClient();
+      const prompt = [
+        `You are an expert Islamic hadith scholar and semantic search assistant.`,
+        `The user is studying from a test paper and has provided a fragment of a hadith (either spoken phonetically in Bengali letters like "আসসালামু আলা মান ইত্তাবা আল হুদা" or typed Arabic/Bengali text from memory or exam questions).`,
+        `Given the following list of available hadiths in the database with their numbers, Arabic texts, and Bengali meanings, find which hadith(s) match this query semantically or phonetically (even if spelling/pronunciation varies or has typos).`,
+        ``,
+        `AVAILABLE HADITHS SUMMARY:`,
+        JSON.stringify(hadithsSummary ?? []),
+        ``,
+        `USER TEST PAPER QUERY / SPOKEN FRAGMENT:`,
+        `"${queryText.trim()}"`,
+        ``,
+        `Return matching hadith numbers (integers) and a helpful reasoning in Bengali.`,
+      ].join('\n');
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: smartSearchMatchSchema,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+
+      const rawText = (response.text ?? '{}').trim();
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        return res.json({ matched_hadith_numbers: [], reasoning: 'সঠিক ফরম্যাটে ফলাফল পাওয়া যায়নি।' });
+      }
+
+      const result = parsed as { matched_hadith_numbers?: number[]; reasoning?: string };
+      const numbers = Array.isArray(result?.matched_hadith_numbers)
+        ? result.matched_hadith_numbers.map(Number).filter((n) => Number.isFinite(n) && n > 0)
+        : [];
+      const reasoning = typeof result?.reasoning === 'string' ? result.reasoning : '';
+
+      return res.json({ matched_hadith_numbers: numbers, reasoning });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      return res.status(500).json({ error: `এআই সার্চ করতে সমস্যা হয়েছে: ${message}` });
     }
   });
 
