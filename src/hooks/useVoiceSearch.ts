@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  createResumedAudioContext,
   getOfflineTranscriber,
   hasOfflineModelCached,
   isOfflineVoiceReady,
+  precacheAllOfflineVoiceAssets,
   startOfflineMicRecording,
   transcribeOfflineAudio,
   type OfflineRecordingHandle,
@@ -47,11 +49,13 @@ interface SpeechRecognitionInstance {
 
 export function useVoiceSearch({
   onResultText,
-  silenceTimeoutMs = 1100,
+  silenceTimeoutMs = 1200,
   lang = 'bn-BD',
 }: UseVoiceSearchOptions) {
   const [isListening, setIsListening] = useState(false);
   const [isProcessingVoice, setIsProcessingVoice] = useState(false);
+  const [speechHeard, setSpeechHeard] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
   const [offlineModelProgress, setOfflineModelProgress] = useState<number | null>(null);
   const [offlineModelStatus, setOfflineModelStatus] = useState<string>('');
   const [offlineReady, setOfflineReady] = useState<boolean>(() => isOfflineVoiceReady());
@@ -61,6 +65,7 @@ export function useVoiceSearch({
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const offlineHandleRef = useRef<OfflineRecordingHandle | null>(null);
   const silenceTimerRef = useRef<number | null>(null);
+  const onlineWatchdogRef = useRef<number | null>(null);
   const latestTranscriptRef = useRef<string>('');
   const onResultTextRef = useRef(onResultText);
 
@@ -80,15 +85,19 @@ export function useVoiceSearch({
     };
   }, []);
 
-  const clearSilenceTimer = useCallback(() => {
+  const clearTimers = useCallback(() => {
     if (silenceTimerRef.current !== null) {
       window.clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
     }
+    if (onlineWatchdogRef.current !== null) {
+      window.clearTimeout(onlineWatchdogRef.current);
+      onlineWatchdogRef.current = null;
+    }
   }, []);
 
   const stopListening = useCallback(() => {
-    clearSilenceTimer();
+    clearTimers();
     try {
       recognitionRef.current?.stop();
     } catch {
@@ -100,11 +109,12 @@ export function useVoiceSearch({
       // Ignore
     }
     setIsListening(false);
-  }, [clearSilenceTimer]);
+    setMicLevel(0);
+  }, [clearTimers]);
 
   useEffect(() => {
     return () => {
-      clearSilenceTimer();
+      clearTimers();
       try {
         recognitionRef.current?.abort();
       } catch {
@@ -116,11 +126,15 @@ export function useVoiceSearch({
         // Ignore
       }
     };
-  }, [clearSilenceTimer]);
+  }, [clearTimers]);
 
   const prepareOfflineModel = useCallback(async () => {
     setVoiceError(null);
     try {
+      await precacheAllOfflineVoiceAssets((pct, msg) => {
+        setOfflineModelProgress(pct);
+        setOfflineModelStatus(msg);
+      });
       await getOfflineTranscriber((pct, msg) => {
         setOfflineModelProgress(pct);
         setOfflineModelStatus(msg);
@@ -133,78 +147,114 @@ export function useVoiceSearch({
       setOfflineModelStatus('');
       setVoiceError(
         err instanceof Error
-          ? `অফলাইন ভয়েস মডেল লোড করা যায়নি: ${err.message}`
-          : 'অফলাইন ভয়েস মডেল লোড করা যায়নি।'
+          ? `অফলাইন ভয়েস মডেল ক্যাশ করা যায়নি: ${err.message}`
+          : 'অফলাইন ভয়েস মডেল ক্যাশ করা যায়নি।'
       );
     }
   }, []);
 
-  const startOfflineVoice = useCallback(async () => {
-    setVoiceError(null);
-    setActiveEngineLabel('অফলাইন ভয়েস ইঞ্জিন');
+  const startOfflineVoice = useCallback(
+    async (preCreatedAudioCtx?: AudioContext | null) => {
+      setVoiceError(null);
+      setSpeechHeard(false);
+      setMicLevel(0);
+      setActiveEngineLabel('অফলাইন ভয়েস ইঞ্জিন');
 
-    try {
-      // Ensure local Whisper model is loaded & cached before recording if not ready
-      if (!isOfflineVoiceReady()) {
-        setIsProcessingVoice(true);
-        await getOfflineTranscriber((pct, msg) => {
-          setOfflineModelProgress(pct);
-          setOfflineModelStatus(msg);
-        });
-        setOfflineReady(true);
-        setIsProcessingVoice(false);
-      }
-
-      setIsListening(true);
-      const handle = await startOfflineMicRecording({
-        silenceTimeoutMs,
-        maxDurationMs: 12000,
-        onComplete: async (audio16k) => {
-          setIsListening(false);
-          setIsProcessingVoice(true);
-          try {
-            const text = await transcribeOfflineAudio(audio16k, 'bengali');
-            if (text) {
-              onResultTextRef.current(text);
-            } else {
-              setVoiceError('কোনো কথা স্পষ্ট শোনা যায়নি, অনুগ্রহ করে আবার বলুন।');
+      try {
+        if (!isOfflineVoiceReady()) {
+          const cached = await hasOfflineModelCached();
+          if (!cached && typeof navigator !== 'undefined' && !navigator.onLine) {
+            if (preCreatedAudioCtx && preCreatedAudioCtx.state !== 'closed') {
+              void preCreatedAudioCtx.close().catch(() => undefined);
             }
-          } catch (err) {
             setVoiceError(
-              err instanceof Error
-                ? `অফলাইন ভয়েস শনাক্তকরণ ব্যর্থ: ${err.message}`
-                : 'অফলাইন ভয়েস শনাক্তকরণ ব্যর্থ হয়েছে।'
+              'অফলাইন ভয়েস ফাইলগুলো এখনো ক্যাশ করা হয়নি। অনলাইনে এসে একবার "অফলাইন ভয়েস ক্যাশ করুন" বাটনে ক্লিক করুন।'
             );
-          } finally {
-            setIsProcessingVoice(false);
-            offlineHandleRef.current = null;
+            return;
           }
-        },
-        onEmpty: () => {
-          setIsListening(false);
-          setIsProcessingVoice(false);
-          offlineHandleRef.current = null;
-          setVoiceError('কোনো কথা শোনা যায়নি। মাইক্রোফোনের কাছে স্পষ্ট করে বলুন।');
-        },
-        onError: (msg) => {
-          setIsListening(false);
-          setIsProcessingVoice(false);
-          offlineHandleRef.current = null;
-          setVoiceError(msg);
-        },
-      });
 
-      offlineHandleRef.current = handle;
-    } catch (err) {
-      setIsListening(false);
-      setIsProcessingVoice(false);
-      setVoiceError(
-        err instanceof Error
-          ? err.message
-          : 'মাইক্রোফোন চালু করা যায়নি। পারমিশন পরীক্ষা করুন।'
-      );
-    }
-  }, [silenceTimeoutMs]);
+          setIsProcessingVoice(true);
+          setOfflineModelStatus('অফলাইন ভয়েস ইঞ্জিন চালু হচ্ছে...');
+          await getOfflineTranscriber((pct, msg) => {
+            setOfflineModelProgress(pct);
+            setOfflineModelStatus(msg);
+          });
+          setOfflineReady(true);
+          setIsProcessingVoice(false);
+        }
+
+        setIsListening(true);
+        const handle = await startOfflineMicRecording({
+          audioContext: preCreatedAudioCtx,
+          silenceTimeoutMs,
+          noSpeechTimeoutMs: 5500,
+          maxDurationMs: 10000,
+          onSpeechDetected: () => {
+            setSpeechHeard(true);
+          },
+          onVolumeChange: (lvl) => {
+            setMicLevel(lvl);
+          },
+          onComplete: async (audio16k) => {
+            setIsListening(false);
+            setMicLevel(0);
+            setIsProcessingVoice(true);
+            setOfflineModelStatus('আপনার কথা টেক্সটে রূপান্তর হচ্ছে...');
+            try {
+              const text = await transcribeOfflineAudio(audio16k, 'bengali');
+              if (text) {
+                onResultTextRef.current(text);
+              } else {
+                setVoiceError('কোনো কথা স্পষ্ট শোনা যায়নি, অনুগ্রহ করে মাইক্রোফোনের কাছে পরিষ্কারভাবে বলুন।');
+              }
+            } catch (err) {
+              setVoiceError(
+                err instanceof Error
+                  ? `অফলাইন ভয়েস শনাক্তকরণ ব্যর্থ: ${err.message}`
+                  : 'অফলাইন ভয়েস শনাক্তকরণ ব্যর্থ হয়েছে।'
+              );
+            } finally {
+              setIsProcessingVoice(false);
+              setSpeechHeard(false);
+              offlineHandleRef.current = null;
+            }
+          },
+          onEmpty: () => {
+            setIsListening(false);
+            setIsProcessingVoice(false);
+            setSpeechHeard(false);
+            setMicLevel(0);
+            offlineHandleRef.current = null;
+            setVoiceError('কোনো কথা শোনা যায়নি। মাইক্রোফোনের কাছে স্পষ্ট করে বলুন।');
+          },
+          onError: (msg) => {
+            setIsListening(false);
+            setIsProcessingVoice(false);
+            setSpeechHeard(false);
+            setMicLevel(0);
+            offlineHandleRef.current = null;
+            setVoiceError(msg);
+          },
+        });
+
+        offlineHandleRef.current = handle;
+      } catch (err) {
+        if (preCreatedAudioCtx && preCreatedAudioCtx.state !== 'closed') {
+          void preCreatedAudioCtx.close().catch(() => undefined);
+        }
+        setIsListening(false);
+        setIsProcessingVoice(false);
+        setSpeechHeard(false);
+        setMicLevel(0);
+        setVoiceError(
+          err instanceof Error
+            ? err.message
+            : 'মাইক্রোফোন চালু করা যায়নি। ব্রাউজার পারমিশন পরীক্ষা করুন।'
+        );
+      }
+    },
+    [silenceTimeoutMs]
+  );
 
   const toggleListening = useCallback(() => {
     setVoiceError(null);
@@ -214,6 +264,8 @@ export function useVoiceSearch({
       return;
     }
 
+    // Create & resume AudioContext synchronously during user tap so mobile browsers never suspend it
+    const audioCtx = createResumedAudioContext();
     const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
     const win = window as unknown as {
       SpeechRecognition?: new () => SpeechRecognitionInstance;
@@ -221,15 +273,14 @@ export function useVoiceSearch({
     };
     const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
 
-    // If offline, or offline engine is already preloaded & preferred, or SpeechRecognition missing: use 100% Offline Whisper Engine!
     if (!isOnline || !SpeechRec) {
-      void startOfflineVoice();
+      void startOfflineVoice(audioCtx);
       return;
     }
 
-    // Online: try native SpeechRecognition, with automatic fallback to Offline Whisper Engine on network error
     try {
       setActiveEngineLabel('ভয়েস সার্চ');
+      setSpeechHeard(false);
       const recognition = new SpeechRec();
       recognition.lang = lang;
       recognition.interimResults = true;
@@ -238,12 +289,33 @@ export function useVoiceSearch({
 
       latestTranscriptRef.current = '';
       let fellBackToOffline = false;
+      let gotAnyResult = false;
 
       recognition.onstart = () => {
         setIsListening(true);
+        // If "lie-fi" (navigator.onLine=true but no actual internet) stalls Google Speech API, switch to offline engine
+        onlineWatchdogRef.current = window.setTimeout(() => {
+          if (!gotAnyResult && !fellBackToOffline) {
+            fellBackToOffline = true;
+            try {
+              recognition.abort();
+            } catch {
+              // Ignore
+            }
+            setIsListening(false);
+            void startOfflineVoice(audioCtx);
+          }
+        }, 4500);
       };
 
       recognition.onresult = (event: SpeechRecognitionEventLike) => {
+        gotAnyResult = true;
+        setSpeechHeard(true);
+        if (onlineWatchdogRef.current !== null) {
+          window.clearTimeout(onlineWatchdogRef.current);
+          onlineWatchdogRef.current = null;
+        }
+
         let combined = '';
         for (let i = 0; i < event.results.length; i++) {
           const piece = event.results[i]?.[0]?.transcript ?? '';
@@ -257,39 +329,56 @@ export function useVoiceSearch({
           onResultTextRef.current(cleaned);
         }
 
-        clearSilenceTimer();
+        if (silenceTimerRef.current !== null) {
+          window.clearTimeout(silenceTimerRef.current);
+        }
         silenceTimerRef.current = window.setTimeout(() => {
           stopListening();
         }, silenceTimeoutMs);
       };
 
       recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
-        clearSilenceTimer();
+        clearTimers();
         setIsListening(false);
-        if (event?.error === 'network' || event?.error === 'service-not-allowed') {
+        if (
+          event?.error === 'network' ||
+          event?.error === 'service-not-allowed' ||
+          event?.error === 'no-speech'
+        ) {
           fellBackToOffline = true;
-          void startOfflineVoice();
+          void startOfflineVoice(audioCtx);
+        } else {
+          if (audioCtx && audioCtx.state !== 'closed') {
+            void audioCtx.close().catch(() => undefined);
+          }
         }
       };
 
       recognition.onend = () => {
-        clearSilenceTimer();
-        if (!fellBackToOffline && latestTranscriptRef.current) {
-          onResultTextRef.current(latestTranscriptRef.current);
+        clearTimers();
+        if (!fellBackToOffline) {
+          if (audioCtx && audioCtx.state !== 'closed') {
+            void audioCtx.close().catch(() => undefined);
+          }
+          if (latestTranscriptRef.current) {
+            onResultTextRef.current(latestTranscriptRef.current);
+          }
+          setIsListening(false);
         }
-        setIsListening(false);
       };
 
       recognitionRef.current = recognition;
       recognition.start();
     } catch {
-      void startOfflineVoice();
+      void startOfflineVoice(audioCtx);
     }
-  }, [clearSilenceTimer, isListening, lang, silenceTimeoutMs, startOfflineVoice, stopListening]);
+  }, [clearTimers, isListening, lang, silenceTimeoutMs, startOfflineVoice, stopListening]);
 
   return {
     isListening,
     isProcessingVoice,
+    speechHeard,
+    micLevel,
     offlineReady,
     offlineModelProgress,
     offlineModelStatus,

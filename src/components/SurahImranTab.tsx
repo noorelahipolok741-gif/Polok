@@ -49,6 +49,8 @@ export const SurahImranTab: React.FC<SurahImranTabProps> = ({
   const {
     isListening,
     isProcessingVoice,
+    speechHeard,
+    micLevel,
     offlineReady,
     offlineModelProgress,
     offlineModelStatus,
@@ -56,6 +58,7 @@ export const SurahImranTab: React.FC<SurahImranTabProps> = ({
     clearVoiceError,
     toggleListening,
     prepareOfflineModel,
+    stopListening,
   } = useVoiceSearch({
     onResultText: (text) => {
       handleQueryChange(text);
@@ -137,8 +140,27 @@ export const SurahImranTab: React.FC<SurahImranTabProps> = ({
         </div>
 
         {isListening && (
-          <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-emerald-900 font-medium">
-            শুনছি... আয়াতের অংশ বা শব্দ বলে একটু থামলে স্বয়ংক্রিয়ভাবে সার্চ হবে।
+          <div className="px-3.5 py-3 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-emerald-950 font-medium">
+              <span>
+                {speechHeard
+                  ? 'কথা শোনা যাচ্ছে... একটু থামলেই স্বয়ংক্রিয়ভাবে সার্চ হবে।'
+                  : 'শুনছি... আয়াতের অংশ বা শব্দ বলুন, থামলেই সার্চ হবে।'}
+              </span>
+              <button
+                type="button"
+                onClick={stopListening}
+                className="px-3 py-1 rounded-lg bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900 transition-colors cursor-pointer"
+              >
+                বলা শেষ / সার্চ করুন
+              </button>
+            </div>
+            <div className="w-full h-1.5 rounded-full bg-emerald-200/70 overflow-hidden">
+              <div
+                className="h-full bg-emerald-700 transition-all duration-75"
+                style={{ width: `${Math.max(6, micLevel)}%` }}
+              />
+            </div>
           </div>
         )}
 
