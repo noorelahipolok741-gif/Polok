@@ -56,7 +56,7 @@ self.addEventListener('fetch', (event) => {
   // Voice models and ORT WASM files -> persistent VOICE_CACHE_NAME, CacheFirst
   if (url.pathname.startsWith('/models/') || url.pathname.startsWith('/ort/')) {
     event.respondWith(
-      caches.match(request).then((cached) => {
+      caches.match(request, { ignoreSearch: true }).then((cached) => {
         if (cached) return cached;
         return fetch(request)
           .then((response) => {

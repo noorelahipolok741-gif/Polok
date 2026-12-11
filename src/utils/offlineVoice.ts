@@ -6,6 +6,9 @@ type AsrPipeline = (
 ) => Promise<{ text?: string } | Array<{ text?: string }>>;
 
 export const OFFLINE_VOICE_CACHE_NAME = 'offline-voice-assets-v1';
+const VOICE_MODEL_IDB_NAME = 'hadith_offline_voice_models';
+const VOICE_MODEL_IDB_STORE = 'model_files';
+const VOICE_MODEL_IDB_VERSION = 1;
 
 const REQUIRED_MODEL_FILES = [
   '/models/whisper-tiny/config.json',
@@ -34,9 +37,156 @@ const CRITICAL_CHECK_FILES = [
   '/ort/ort-wasm-simd-threaded.jsep.wasm',
 ];
 
+interface StoredModelFileRecord {
+  path: string;
+  contentType: string;
+  data: ArrayBuffer;
+  updatedAt: number;
+}
+
 let cachedPipeline: AsrPipeline | null = null;
 let loadingPromise: Promise<AsrPipeline> | null = null;
 let isEnvConfigured = false;
+let idbPromise: Promise<IDBDatabase> | null = null;
+
+function normalizeAssetPath(urlOrPath: string): string {
+  try {
+    if (typeof window !== 'undefined') {
+      return new URL(urlOrPath, window.location.origin).pathname;
+    }
+  } catch {
+    // Fallback
+  }
+  return urlOrPath.split('?')[0];
+}
+
+function guessContentType(path: string, headerType?: string | null): string {
+  if (headerType) return headerType;
+  if (path.endsWith('.json')) return 'application/json';
+  if (path.endsWith('.mjs') || path.endsWith('.js')) return 'text/javascript';
+  if (path.endsWith('.wasm')) return 'application/wasm';
+  if (path.endsWith('.txt')) return 'text/plain';
+  return 'application/octet-stream';
+}
+
+function openVoiceModelDB(): Promise<IDBDatabase> {
+  if (idbPromise) return idbPromise;
+  idbPromise = new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = indexedDB.open(VOICE_MODEL_IDB_NAME, VOICE_MODEL_IDB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(VOICE_MODEL_IDB_STORE)) {
+        db.createObjectStore(VOICE_MODEL_IDB_STORE, { keyPath: 'path' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => {
+      idbPromise = null;
+      reject(req.error ?? new Error('Failed to open voice model IDB'));
+    };
+  });
+  return idbPromise;
+}
+
+async function getFromVoiceIDB(path: string): Promise<StoredModelFileRecord | undefined> {
+  try {
+    const db = await openVoiceModelDB();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(VOICE_MODEL_IDB_STORE, 'readonly');
+      const store = tx.objectStore(VOICE_MODEL_IDB_STORE);
+      const req = store.get(path);
+      req.onsuccess = () => resolve((req.result as StoredModelFileRecord | undefined) ?? undefined);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+async function saveToVoiceIDB(record: StoredModelFileRecord): Promise<void> {
+  try {
+    const db = await openVoiceModelDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(VOICE_MODEL_IDB_STORE, 'readwrite');
+      const store = tx.objectStore(VOICE_MODEL_IDB_STORE);
+      store.put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore IDB quota/availability errors gracefully
+  }
+}
+
+async function storeInBothCaches(path: string, response: Response): Promise<void> {
+  const clonedForIdb = response.clone();
+  const clonedForCache = response.clone();
+  const contentType = guessContentType(path, response.headers.get('Content-Type'));
+
+  const idbTask = clonedForIdb
+    .arrayBuffer()
+    .then((data) => {
+      if (data.byteLength > 0) {
+        return saveToVoiceIDB({
+          path,
+          contentType,
+          data,
+          updatedAt: Date.now(),
+        });
+      }
+    })
+    .catch(() => undefined);
+
+  const cacheApiTask =
+    typeof caches !== 'undefined'
+      ? caches
+          .open(OFFLINE_VOICE_CACHE_NAME)
+          .then((cache) => cache.put(path, clonedForCache))
+          .catch(() => undefined)
+      : Promise.resolve();
+
+  await Promise.all([idbTask, cacheApiTask]);
+}
+
+const unifiedOfflineModelCache = {
+  async match(request: string): Promise<Response | undefined> {
+    const path = normalizeAssetPath(request);
+
+    // 1. Check IndexedDB first (reliable even across SW updates or without SW controller)
+    const idbRecord = await getFromVoiceIDB(path);
+    if (idbRecord && idbRecord.data && idbRecord.data.byteLength > 0) {
+      return new Response(idbRecord.data, {
+        status: 200,
+        headers: {
+          'Content-Type': idbRecord.contentType,
+          'Content-Length': String(idbRecord.data.byteLength),
+        },
+      });
+    }
+
+    // 2. Fallback to Cache Storage (Service Worker / Browser Cache)
+    if (typeof caches !== 'undefined') {
+      const cached = (await caches.match(path)) || (await caches.match(request));
+      if (cached && cached.ok) {
+        // Hydrate IDB silently so future loads always hit IDB too
+        void storeInBothCaches(path, cached.clone());
+        return cached;
+      }
+    }
+
+    return undefined;
+  },
+
+  async put(request: string, response: Response): Promise<void> {
+    if (!response || !response.ok) return;
+    const path = normalizeAssetPath(request);
+    await storeInBothCaches(path, response);
+  },
+};
 
 function configureTransformersEnv() {
   if (isEnvConfigured) return;
@@ -47,6 +197,8 @@ function configureTransformersEnv() {
   env.localModelPath = '/models/';
   env.useBrowserCache = true;
   env.useWasmCache = true;
+  env.useCustomCache = true;
+  env.customCache = unifiedOfflineModelCache as unknown as typeof env.customCache;
 
   const wasmBackend = env.backends?.onnx?.wasm;
   if (wasmBackend) {
@@ -66,12 +218,19 @@ export function isOfflineVoiceReady(): boolean {
 
 export async function hasOfflineModelCached(): Promise<boolean> {
   if (cachedPipeline !== null) return true;
-  if (typeof caches === 'undefined') return false;
   try {
-    const matches = await Promise.all(
-      CRITICAL_CHECK_FILES.map((url) => caches.match(url))
+    const checks = await Promise.all(
+      CRITICAL_CHECK_FILES.map(async (path) => {
+        const idbHit = await getFromVoiceIDB(path);
+        if (idbHit && idbHit.data.byteLength > 0) return true;
+        if (typeof caches !== 'undefined') {
+          const cacheHit = await caches.match(path);
+          if (cacheHit && cacheHit.ok) return true;
+        }
+        return false;
+      })
     );
-    return matches.every(Boolean);
+    return checks.every(Boolean);
   } catch {
     return false;
   }
@@ -80,21 +239,40 @@ export async function hasOfflineModelCached(): Promise<boolean> {
 export async function precacheAllOfflineVoiceAssets(
   onProgress?: (percent: number, statusText: string) => void
 ): Promise<void> {
-  if (typeof caches === 'undefined') return;
-  const cache = await caches.open(OFFLINE_VOICE_CACHE_NAME);
+  // Request persistent storage so mobile OS/Chrome does not evict offline model files
+  if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+    void navigator.storage.persist().catch(() => undefined);
+  }
 
   let completed = 0;
   const total = REQUIRED_MODEL_FILES.length;
 
-  for (const url of REQUIRED_MODEL_FILES) {
-    const existing = await caches.match(url);
-    if (!existing) {
-      const response = await fetch(url);
+  for (const path of REQUIRED_MODEL_FILES) {
+    const inIdb = await getFromVoiceIDB(path);
+    const inCacheApi = typeof caches !== 'undefined' ? await caches.match(path) : undefined;
+
+    if (inIdb && inIdb.data.byteLength > 0 && inCacheApi) {
+      // Already stored safely in both IndexedDB and Cache Storage
+    } else if (inIdb && inIdb.data.byteLength > 0 && !inCacheApi && typeof caches !== 'undefined') {
+      const resp = new Response(inIdb.data, {
+        status: 200,
+        headers: {
+          'Content-Type': inIdb.contentType,
+          'Content-Length': String(inIdb.data.byteLength),
+        },
+      });
+      const cache = await caches.open(OFFLINE_VOICE_CACHE_NAME);
+      await cache.put(path, resp);
+    } else if (inCacheApi && inCacheApi.ok) {
+      await storeInBothCaches(path, inCacheApi);
+    } else {
+      const response = await fetch(path);
       if (!response.ok) {
-        throw new Error(`ফাইল ডাউনলোড ব্যর্থ: ${url}`);
+        throw new Error(`ফাইল ডাউনলোড ব্যর্থ: ${path}`);
       }
-      await cache.put(url, response.clone());
+      await storeInBothCaches(path, response);
     }
+
     completed++;
     const pct = Math.min(85, Math.max(5, Math.round((completed / total) * 85)));
     onProgress?.(pct, `অফলাইন ফাইল সংরক্ষণ হচ্ছে (${completed}/${total})...`);
@@ -112,7 +290,6 @@ export async function getOfflineTranscriber(
   const fileProgressMap = new Map<string, number>();
 
   loadingPromise = (async () => {
-    // If online and any critical files aren't cached yet, cache them reliably first
     const alreadyCached = await hasOfflineModelCached();
     if (!alreadyCached && (typeof navigator === 'undefined' || navigator.onLine)) {
       await precacheAllOfflineVoiceAssets(onProgress);
@@ -291,8 +468,10 @@ export async function startOfflineMicRecording(
     const speechThreshold = Math.max(0.012, Math.min(0.055, noiseFloor * 2.2));
     const silenceThreshold = Math.max(0.008, Math.min(0.04, noiseFloor * 1.55));
 
-    // Scale 0..100 visual mic level
-    const visualLevel = Math.min(100, Math.round((rms / Math.max(speechThreshold * 2.5, 0.04)) * 100));
+    const visualLevel = Math.min(
+      100,
+      Math.round((rms / Math.max(speechThreshold * 2.5, 0.04)) * 100)
+    );
     onVolumeChange?.(visualLevel);
 
     if (!hasSpoken && rms > speechThreshold) {
@@ -379,7 +558,6 @@ export async function startOfflineMicRecording(
         offset += arr.length;
       }
 
-      // Check overall audio energy in case manual stop was tapped or adaptive threshold missed soft speech
       let peak = 0;
       for (let i = 0; i < merged.length; i++) {
         const abs = Math.abs(merged[i]);
