@@ -1,5 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { BookOpen, ChevronDown, Mic, MicOff, Search, Sparkles, X } from 'lucide-react';
+import {
+  BookOpen,
+  CheckCircle2,
+  ChevronDown,
+  Loader2,
+  Mic,
+  MicOff,
+  Search,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import type { Hadith } from '../types/hadith';
 import {
   buildSearchIndex,
@@ -22,27 +33,12 @@ export const SearchTab: React.FC<SearchTabProps> = ({ hadiths, isLoading, onGoTo
   const [selectedChapter, setSelectedChapter] = useState<string>('ALL');
   const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
 
-  // AI Smart Test Paper & Voice Search State
-  const [isListening, setIsListening] = useState<boolean>(false);
-  const [isAiSearching, setIsAiSearching] = useState<boolean>(false);
-  const [aiReasoning, setAiReasoning] = useState<string>('');
-  const [aiMatchedNumbers, setAiMatchedNumbers] = useState<number[] | null>(null);
-
   const searchIndex = useMemo(() => buildSearchIndex(hadiths), [hadiths]);
   const chapters = useMemo(() => extractChapters(hadiths), [hadiths]);
 
-  // Combined filtering: local keyword search OR AI semantic search
   const filteredHadiths = useMemo(() => {
-    if (aiMatchedNumbers !== null) {
-      const matchSet = new Set(aiMatchedNumbers);
-      const list = hadiths.filter((h) => matchSet.has(h.hadith_number));
-      if (selectedChapter !== 'ALL') {
-        return list.filter((h) => h.chapter_name === selectedChapter);
-      }
-      return list;
-    }
     return searchIndexedHadiths(searchIndex, query, selectedChapter);
-  }, [hadiths, searchIndex, query, selectedChapter, aiMatchedNumbers]);
+  }, [searchIndex, query, selectedChapter]);
 
   const visibleHadiths = useMemo(() => {
     return filteredHadiths.slice(0, visibleLimit);
@@ -50,8 +46,6 @@ export const SearchTab: React.FC<SearchTabProps> = ({ hadiths, isLoading, onGoTo
 
   const handleQueryChange = (value: string) => {
     setQuery(value);
-    setAiMatchedNumbers(null);
-    setAiReasoning('');
     setVisibleLimit(PAGE_SIZE);
   };
 
@@ -63,140 +57,36 @@ export const SearchTab: React.FC<SearchTabProps> = ({ hadiths, isLoading, onGoTo
   const handleResetFilters = () => {
     setQuery('');
     setSelectedChapter('ALL');
-    setAiMatchedNumbers(null);
-    setAiReasoning('');
     setVisibleLimit(PAGE_SIZE);
   };
 
-  // Browser Speech Recognition for Voice Input (test paper recitation)
-  const handleToggleVoice = () => {
-    const win = window as unknown as {
-      SpeechRecognition?: unknown;
-      webkitSpeechRecognition?: unknown;
-    };
-    const SpeechRec = (win.SpeechRecognition || win.webkitSpeechRecognition) as (new () => {
-      lang: string;
-      interimResults: boolean;
-      maxAlternatives: number;
-      onstart: () => void;
-      onresult: (e: SpeechRecognitionEvent) => void;
-      onerror: () => void;
-      onend: () => void;
-      start: () => void;
-    }) | undefined;
-
-    if (!SpeechRec) {
-      alert('আপনার ব্রাউজার ভয়েস রিকগনিশন সমর্থন করে না। অনুগ্রহ করে টেক্সট লিখে সার্চ করুন।');
-      return;
-    }
-
-    if (isListening) {
-      setIsListening(false);
-      return;
-    }
-
-    try {
-      const recognition = new SpeechRec();
-      recognition.lang = 'bn-BD';
-      recognition.interimResults = false;
-      recognition.maxAlternatives = 1;
-
-      recognition.onstart = () => {
-        setIsListening(true);
-      };
-
-      recognition.onresult = (event: SpeechRecognitionEvent) => {
-        const transcript = event.results[0][0].transcript;
-        if (transcript) {
-          setQuery(transcript);
-          void handleAiSmartMatch(transcript);
-        }
-        setIsListening(false);
-      };
-
-      recognition.onerror = () => {
-        setIsListening(false);
-      };
-
-      recognition.onend = () => {
-        setIsListening(false);
-      };
-
-      recognition.start();
-    } catch {
-      setIsListening(false);
-    }
-  };
-
-  // AI Semantic & Phonetic Test Paper Matcher
-  const handleAiSmartMatch = async (textToMatch?: string) => {
-    const targetQuery = textToMatch ?? query;
-    if (!targetQuery.trim()) return;
-
-    setIsAiSearching(true);
-    setAiReasoning('');
-    setAiMatchedNumbers(null);
-
-    try {
-      // Summarize loaded hadiths for compact payload
-      const hadithsSummary = hadiths.map((h) => ({
-        hadith_number: h.hadith_number,
-        hadith_label: h.hadith_label,
-        chapter_name: h.chapter_name,
-        arabic_preview: h.arabic_text.slice(0, 120),
-        bengali_preview: h.bengali_meaning.slice(0, 180),
-      }));
-
-      const response = await fetch('/api/smart-match-hadith', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          queryText: targetQuery,
-          hadithsSummary,
-        }),
-      });
-
-      const payload = await response.json();
-      if (!response.ok) {
-        throw new Error(payload?.error || 'এআই সার্চ করতে সমস্যা হয়েছে।');
-      }
-
-      const numbers = Array.isArray(payload?.matched_hadith_numbers) ? payload.matched_hadith_numbers : [];
-      const reasoning = typeof payload?.reasoning === 'string' ? payload.reasoning : '';
-
-      setAiMatchedNumbers(numbers);
-      setAiReasoning(reasoning);
-      setVisibleLimit(PAGE_SIZE);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'ত্রুটি ঘটেছে।';
-      setAiReasoning(`এআই সার্চ ব্যর্থ হয়েছে: ${msg}`);
-      setAiMatchedNumbers([]);
-    } finally {
-      setIsAiSearching(false);
-    }
-  };
+  const {
+    isListening,
+    isProcessingVoice,
+    offlineReady,
+    offlineModelProgress,
+    offlineModelStatus,
+    voiceError,
+    clearVoiceError,
+    toggleListening,
+    prepareOfflineModel,
+  } = useVoiceSearch({
+    onResultText: (text) => {
+      handleQueryChange(text);
+    },
+    silenceTimeoutMs: 1100,
+    lang: 'bn-BD',
+  });
 
   return (
     <section className="space-y-6">
-      {/* Search & AI Smart Match Toolbar */}
-      <div className="bg-white border border-stone-200/90 rounded-2xl p-4 sm:p-6 space-y-4 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-5 h-5 text-emerald-700" />
-            <h2 className="text-base sm:text-lg font-bold text-stone-900">
-              টেস্ট পেপার বা মুখস্থ হাদিস অংশ থেকে এআই দিয়ে খুঁজুন
-            </h2>
-          </div>
-          <span className="text-xs text-stone-500 bg-emerald-50 text-emerald-900 px-2.5 py-1 rounded-full font-medium">
-            বানান বা উচ্চারণ ভুল হলেও এআই খুঁজে দেবে
-          </span>
-        </div>
-
+      {/* Lightweight 100% Offline Search & Chapter Filter Toolbar */}
+      <div className="bg-white border border-stone-200/90 rounded-2xl p-4 sm:p-5 space-y-3.5 shadow-xs">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
-          {/* Search Input */}
+          {/* Search Input + Voice Button */}
           <div className="lg:col-span-7 relative">
             <label htmlFor="hadith-search-input" className="sr-only">
-              টেস্ট পেপারের হাদিস অংশ বা বাংলায় উচ্চারণ লিখে খুঁজুন
+              দাগ নম্বর অথবা বাংলা ও আরবি শব্দ দিয়ে খুঁজুন
             </label>
             <Search
               className="w-5 h-5 text-emerald-700/70 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -206,13 +96,11 @@ export const SearchTab: React.FC<SearchTabProps> = ({ hadiths, isLoading, onGoTo
               id="hadith-search-input"
               type="text"
               value={query}
-              onChange={(e) => handleQueryChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  void handleAiSmartMatch();
-                }
+              onChange={(e) => {
+                clearVoiceError();
+                handleQueryChange(e.target.value);
               }}
-              placeholder="যেমন: আসসালামু আলা মান ইত্তাবা বা সালামের গুরুত্ব..."
+              placeholder="দাগ নম্বর (12 বা ১২), বাংলা বা আরবি শব্দ লিখুন বা বলুন..."
               className="w-full min-h-[48px] pl-11 pr-24 py-2.5 rounded-xl border border-stone-200 bg-[#FAFBF9] text-[15px] text-stone-900 placeholder:text-stone-400 focus:outline-none focus:bg-white focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 transition-colors"
             />
 
@@ -230,95 +118,138 @@ export const SearchTab: React.FC<SearchTabProps> = ({ hadiths, isLoading, onGoTo
 
               <button
                 type="button"
-                onClick={handleToggleVoice}
-                title="মুখে বলে বা পড়ে শোনান"
-                aria-label="মুখে বলে বা পড়ে শোনান"
-                className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                disabled={isProcessingVoice}
+                onClick={toggleListening}
+                title={isListening ? 'শোনা বন্ধ করুন' : 'মুখে বলে সার্চ করুন (অনলাইন/অফলাইন)'}
+                aria-label={isListening ? 'শোনা বন্ধ করুন' : 'মুখে বলে সার্চ করুন'}
+                className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-60 ${
                   isListening
-                    ? 'bg-red-600 text-white animate-pulse'
+                    ? 'bg-red-600 text-white'
                     : 'bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
                 }`}
               >
-                {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                {isProcessingVoice ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : isListening ? (
+                  <MicOff className="w-4 h-4" />
+                ) : (
+                  <Mic className="w-4 h-4" />
+                )}
               </button>
             </div>
           </div>
 
-          {/* Chapter Filter & AI Search Button */}
-          <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <div className="relative">
-              <label htmlFor="chapter-filter-select" className="sr-only">
-                অধ্যায় অনুযায়ী ফিল্টার
-              </label>
-              <select
-                id="chapter-filter-select"
-                value={selectedChapter}
-                onChange={(e) => handleChapterChange(e.target.value)}
-                className="w-full min-h-[48px] appearance-none pl-3 pr-8 py-2.5 rounded-xl border border-stone-200 bg-[#FAFBF9] text-xs sm:text-sm text-stone-800 font-medium focus:outline-none focus:bg-white focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 transition-colors cursor-pointer"
-              >
-                <option value="ALL">সকল অধ্যায়</option>
-                {chapters.map((ch) => (
-                  <option key={ch.name} value={ch.name}>
-                    {ch.name} ({toBengaliDigits(ch.count)})
-                  </option>
-                ))}
-              </select>
-              <ChevronDown
-                className="w-4 h-4 text-stone-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-            </div>
-
-            <button
-              type="button"
-              disabled={isAiSearching || !query.trim()}
-              onClick={() => void handleAiSmartMatch()}
-              className="w-full min-h-[48px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-800 text-white text-sm font-semibold hover:bg-emerald-900 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shadow-xs"
+          {/* Chapter Filter Dropdown */}
+          <div className="lg:col-span-5 relative">
+            <label htmlFor="chapter-filter-select" className="sr-only">
+              অধ্যায় অনুযায়ী ফিল্টার
+            </label>
+            <select
+              id="chapter-filter-select"
+              value={selectedChapter}
+              onChange={(e) => handleChapterChange(e.target.value)}
+              className="w-full min-h-[48px] appearance-none pl-4 pr-10 py-2.5 rounded-xl border border-stone-200 bg-[#FAFBF9] text-[15px] text-stone-800 font-medium focus:outline-none focus:bg-white focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 transition-colors cursor-pointer"
             >
-              <Sparkles className="w-4 h-4" />
-              {isAiSearching ? 'খুঁজছে...' : 'এআই দিয়ে খুঁজুন'}
-            </button>
+              <option value="ALL">
+                সকল অধ্যায় ({toBengaliDigits(hadiths.length)}টি হাদিস)
+              </option>
+              {chapters.map((ch) => (
+                <option key={ch.name} value={ch.name}>
+                  {ch.name} ({toBengaliDigits(ch.count)}টি)
+                </option>
+              ))}
+            </select>
+            <ChevronDown
+              className="w-4 h-4 text-stone-500 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
           </div>
         </div>
 
-        {/* AI Reasoning / Match Banner */}
-        {aiReasoning && (
-          <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 space-y-1.5 text-xs sm:text-sm text-emerald-950">
-            <div className="flex items-center gap-2 font-semibold">
-              <Sparkles className="w-4 h-4 text-emerald-700" />
-              <span>এআই অ্যানালিসিস ও ফলাফল:</span>
-            </div>
-            <p className="leading-relaxed">{aiReasoning}</p>
+        {/* Voice Feedback & Offline Model Progress */}
+        {isListening && (
+          <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-emerald-900 font-medium">
+            শুনছি... কথা থামার পর একটু চুপ থাকলে স্বয়ংক্রিয়ভাবে সার্চ হবে।
           </div>
         )}
 
-        {/* Summary Strip */}
-        <div className="pt-2 border-t border-stone-100 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-stone-600">
+        {isProcessingVoice && (
+          <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-emerald-900 font-medium flex items-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            <span>{offlineModelStatus || 'অফলাইন ভয়েস প্রসেস হচ্ছে...'}</span>
+          </div>
+        )}
+
+        {offlineModelProgress !== null && offlineModelProgress < 100 && !isProcessingVoice && (
+          <div className="px-3.5 py-2.5 rounded-xl bg-stone-50 border border-stone-200 space-y-1.5 text-xs text-stone-700 tabular-nums-bn">
+            <div className="flex items-center justify-between">
+              <span>{offlineModelStatus}</span>
+              <span className="font-semibold text-emerald-800">
+                {toBengaliDigits(offlineModelProgress)}%
+              </span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-stone-200 overflow-hidden">
+              <div
+                className="h-full bg-emerald-700 transition-all duration-200"
+                style={{ width: `${offlineModelProgress}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {voiceError && (
+          <div className="px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-xs sm:text-sm text-red-800">
+            {voiceError}
+          </div>
+        )}
+
+        {/* Summary Strip & Offline Voice Preload Trigger */}
+        <div className="pt-3 border-t border-stone-100 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-stone-600">
           <div className="flex flex-wrap items-center gap-2 tabular-nums-bn">
             <span className="font-semibold text-emerald-900">
               মোট সংরক্ষিত হাদিস: {toBengaliDigits(hadiths.length)}টি
             </span>
-            {(query.trim() || selectedChapter !== 'ALL' || aiMatchedNumbers !== null) && (
+            {(query.trim() || selectedChapter !== 'ALL') && (
               <>
                 <span aria-hidden="true" className="text-stone-300">
                   ·
                 </span>
                 <span>
-                  ফলাফল পাওয়া গেছে: <strong className="text-stone-900">{toBengaliDigits(filteredHadiths.length)}টি</strong>
+                  ফলাফল পাওয়া গেছে:{' '}
+                  <strong className="text-stone-900">{toBengaliDigits(filteredHadiths.length)}টি</strong>
                 </span>
               </>
             )}
           </div>
 
-          {(query.trim() || selectedChapter !== 'ALL' || aiMatchedNumbers !== null) && (
-            <button
-              type="button"
-              onClick={handleResetFilters}
-              className="text-xs font-medium text-emerald-800 hover:underline cursor-pointer"
-            >
-              সব ফিল্টার রিসেট করুন
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            {!offlineReady ? (
+              <button
+                type="button"
+                disabled={offlineModelProgress !== null && offlineModelProgress < 100}
+                onClick={() => void prepareOfflineModel()}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 hover:underline cursor-pointer disabled:opacity-60"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                <span>অফলাইন ভয়েস ক্যাশ করুন</span>
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-800">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>অফলাইন ভয়েস প্রস্তুত</span>
+              </span>
+            )}
+
+            {(query.trim() || selectedChapter !== 'ALL') && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                className="text-xs font-medium text-stone-600 hover:text-stone-900 hover:underline cursor-pointer"
+              >
+                ফিল্টার রিসেট
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -350,7 +281,7 @@ export const SearchTab: React.FC<SearchTabProps> = ({ hadiths, isLoading, onGoTo
         <div className="bg-white border border-stone-200 rounded-2xl p-8 sm:p-12 text-center space-y-3">
           <h2 className="text-lg font-semibold text-stone-900">কোনো মিল পাওয়া যায়নি</h2>
           <p className="text-sm text-stone-600 max-w-md mx-auto leading-relaxed">
-            আপনার অনুসন্ধানকৃত টেস্ট পেপার বা শব্দের সাথে কোনো হাদিস মিলে যায়নি। বানান পরিবর্তন করে আবার চেষ্টা করুন।
+            আপনার অনুসন্ধানকৃত দাগ নম্বর বা শব্দ অনুযায়ী কোনো হাদিস পাওয়া যায়নি। বানান পরিবর্তন করে অথবা অধ্যায় ফিল্টার সরিয়ে আবার চেষ্টা করুন।
           </p>
           <button
             type="button"

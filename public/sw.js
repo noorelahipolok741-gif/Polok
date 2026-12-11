@@ -1,10 +1,11 @@
-const CACHE_NAME = 'hadith-sharif-offline-v1';
+const CACHE_NAME = 'hadith-sharif-offline-v2';
 const APP_SHELL_ASSETS = [
   '/',
   '/index.html',
   '/manifest.json',
   '/icon.svg',
   '/assets/aistudio/hadiths_seed_9ac6608a.json',
+  '/assets/surah_al_imran.json',
 ];
 
 self.addEventListener('install', (event) => {
@@ -30,11 +31,13 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.pathname.startsWith('/api/')) return;
 
-  // Cache-first for Google Fonts and static assets, network-first for HTML/JS navigation
+  // Cache-first for Google Fonts, static assets, offline voice models, and WASM files
   if (
     url.origin === 'https://fonts.googleapis.com' ||
     url.origin === 'https://fonts.gstatic.com' ||
-    url.pathname.startsWith('/assets/')
+    url.pathname.startsWith('/assets/') ||
+    url.pathname.startsWith('/models/') ||
+    url.pathname.startsWith('/ort/')
   ) {
     event.respondWith(
       caches.match(request).then((cached) => {

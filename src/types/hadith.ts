@@ -7,6 +7,17 @@ export interface Hadith {
   printed_page: string;
 }
 
+export interface Ayah {
+  id: string;
+  surah: string;
+  surah_number: number;
+  ayah_number: number;
+  arabic: string;
+  bangla_pronunciation: string;
+  bangla_meaning: string;
+  search_keywords: string[];
+}
+
 export interface ChunkExtractionResult {
   hadiths: Hadith[];
   last_chapter_name?: string;
