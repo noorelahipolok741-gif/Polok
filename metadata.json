@@ -1,0 +1,6 @@
+{
+  "name": "হাদিস শরিফ সার্চ অ্যাপ",
+  "description": "অফলাইন বাংলা ও আরবি হাদিস সার্চ এবং পিডিএফ বই থেকে স্মার্ট হাদিস এক্সট্র্যাক্টর অ্যাপ।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

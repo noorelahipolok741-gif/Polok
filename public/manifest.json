@@ -1,0 +1,19 @@
+{
+  "id": "/",
+  "name": "হাদিস শরিফ সার্চ অ্যাপ",
+  "short_name": "হাদিস সার্চ",
+  "description": "অফলাইন বাংলা ও আরবি হাদিস সার্চ এবং পিডিএফ বই এক্সট্র্যাক্টর",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F8FAF8",
+  "theme_color": "#065F46",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
