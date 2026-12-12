@@ -8,6 +8,7 @@ const APP_SHELL_ASSETS = [
   '/icon.svg',
   '/assets/aistudio/hadiths_seed_9ac6608a.json',
   '/assets/surah_al_imran.json',
+  '/assets/surah_al_baqarah.json',
 ];
 
 self.addEventListener('install', (event) => {

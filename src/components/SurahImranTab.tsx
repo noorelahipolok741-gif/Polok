@@ -19,6 +19,9 @@ interface SurahImranTabProps {
   ayahs: SurahAyah[];
   isLoading: boolean;
   loadError: string | null;
+  title?: string;
+  searchPlaceholder?: string;
+  loadingLabel?: string;
 }
 
 const PAGE_SIZE = 25;
@@ -27,6 +30,9 @@ export const SurahImranTab: React.FC<SurahImranTabProps> = ({
   ayahs,
   isLoading,
   loadError,
+  title = 'সূরা আল ইমরান (আয়াত ১–২০০)',
+  searchPlaceholder = 'আয়াত নম্বর (যেমন: 2 বা ২), উচ্চারণ (যেমন: আলিফ লাম মিম) বা অনুবাদ লিখুন...',
+  loadingLabel = 'সূরা লোড হচ্ছে...',
 }) => {
   const [query, setQuery] = useState('');
   const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
@@ -75,7 +81,7 @@ export const SurahImranTab: React.FC<SurahImranTabProps> = ({
           <div className="flex items-center gap-2">
             <BookOpenText className="w-5 h-5 text-emerald-700" />
             <h2 className="text-base sm:text-lg font-bold text-stone-900">
-              সূরা আল ইমরান (আয়াত ১–২০০)
+              {title}
             </h2>
           </div>
           <span className="text-xs text-emerald-900 font-medium">
@@ -100,7 +106,7 @@ export const SurahImranTab: React.FC<SurahImranTabProps> = ({
               clearVoiceError();
               handleQueryChange(e.target.value);
             }}
-            placeholder="আয়াত নম্বর (যেমন: 2 বা ২), উচ্চারণ (যেমন: আলিফ লাম মিম) বা অনুবাদ লিখুন..."
+            placeholder={searchPlaceholder}
             className="w-full min-h-[48px] pl-11 pr-24 py-2.5 rounded-xl border border-stone-200 bg-[#FAFBF9] text-[15px] text-stone-900 placeholder:text-stone-400 focus:outline-none focus:bg-white focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 transition-colors"
           />
 
@@ -258,7 +264,7 @@ export const SurahImranTab: React.FC<SurahImranTabProps> = ({
       {/* Results List */}
       {isLoading ? (
         <div className="bg-white border border-stone-200 rounded-2xl p-10 text-center text-stone-500">
-          <p className="text-base font-medium">সূরা আল ইমরান লোড হচ্ছে...</p>
+          <p className="text-base font-medium">{loadingLabel}</p>
         </div>
       ) : loadError ? (
         <div className="bg-white border border-red-200 rounded-2xl p-8 text-center text-red-800">

@@ -12,7 +12,7 @@ import {
 export function parseAyahNumberQuery(query: string): number | null {
   const normalized = toEnglishDigits(query).trim();
   if (!normalized) return null;
-  const match = normalized.match(/^(?:আয়াত[\s\-:]*|3[\s\-:]+)?#?(\d+)$/i);
+  const match = normalized.match(/^(?:আয়াত[\s\-:]*|\d+[\s\-:]+)?#?(\d+)$/i);
   if (!match) return null;
   const num = Number(match[1]);
   return Number.isFinite(num) && num > 0 ? Math.trunc(num) : null;
